@@ -37,6 +37,7 @@ npx @forge/cli@latest install
 - Rank is adjusted only within a displayed column, and is disabled during text search. A board whose filter orders by something other than rank may not visually reorder after the API call.
 - Scrum sprint/backlog changes, swimlanes, quick filters, and custom cards are not yet represented.
 - The app is built locally but has not been installed or exercised against a Jira site. Forge registration needs the owner's Atlassian login.
+- As of 12 December 2026, `npm audit --omit=dev` reports 12 transitive advisories (5 high) under the latest published `@forge/bridge@7.5.0`. Review Atlassian dependency updates before public release; `npm audit fix` does not resolve them.
 
 ## Next acceptance check
 
