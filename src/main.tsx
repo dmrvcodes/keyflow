@@ -31,13 +31,9 @@ function App() {
     let cancelled = false;
     void (async () => {
       try {
-        const context = await view.getContext();
-        const project = context.extension?.project as { key?: string } | undefined;
-        const key = project?.key;
-        if (!key) throw new Error('Open Keyflow from a Jira Software project.');
-        const available = await getBoards(key);
+        const available = await getBoards('');
         if (cancelled) return;
-        setProjectKey(key);
+        setProjectKey('');
         setBoards(available);
         setBoardId(available[0]?.id);
         if (available.length === 0) setNotice('No Jira Software boards are visible for this project.');

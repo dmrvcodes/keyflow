@@ -25,7 +25,7 @@ export async function getBoards(projectKey: string): Promise<Board[]> {
   let startAt = 0;
   while (boards.length < 200) {
     const page = await json<{ values: Board[]; isLast: boolean }>(
-      `/rest/agile/1.0/board?projectKeyOrId=${encodeURIComponent(projectKey)}&startAt=${startAt}&maxResults=50`,
+      `/rest/agile/1.0/board?${projectKey ? `projectKeyOrId=${encodeURIComponent(projectKey)}&` : ''}startAt=${startAt}&maxResults=50`,
     );
     boards.push(...page.values);
     if (page.isLast || page.values.length === 0) break;
