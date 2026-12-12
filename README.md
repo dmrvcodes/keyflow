@@ -21,12 +21,14 @@ npm run build
 Atlassian registration and deployment require an authenticated Forge CLI and a Jira Cloud development site:
 
 ```bash
-npx @forge/cli@latest login
-npx @forge/cli@latest register
-npx @forge/cli@latest lint
-npx @forge/cli@latest deploy
-npx @forge/cli@latest install
+npm run forge -- login
+npm run forge -- register
+npm run forge -- lint
+npm run forge -- deploy
+npm run forge -- install
 ```
+
+`npm install` installs Node 22.23.4 locally as a dev dependency, and npm scripts put that binary on `PATH` before starting the CLI. This avoids the host Node 22.22.2 version check. If using nvm instead, `.nvmrc` specifies the same version.
 
 `register` adds the real `app.id` to `manifest.yml`. Do not copy an ID from another Forge app. Open a Jira Software project and select **Keyflow accessible board** in its project navigation.
 
