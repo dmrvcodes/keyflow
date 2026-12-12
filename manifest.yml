@@ -1,0 +1,19 @@
+modules:
+  jira:projectPage:
+    - key: keyflow-board
+      title: Keyflow accessible board
+      resource: main
+      layout: native
+resources:
+  - key: main
+    path: dist
+permissions:
+  scopes:
+    - read:board-scope:jira-software
+    - read:issue-details:jira
+    - read:jira-work
+    - write:jira-work
+    - write:issue:jira-software
+app:
+  runtime:
+    name: nodejs22.x
