@@ -9,9 +9,10 @@ resources:
     path: dist
 permissions:
   scopes:
+    - read:board-scope:jira-software
+    - read:board-scope.admin:jira-software
     - read:project:jira
     - read:issue-details:jira
-    - read:jira-work
     - read:jira-work
     - write:jira-work
     - write:issue:jira-software

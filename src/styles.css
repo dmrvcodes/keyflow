@@ -13,8 +13,8 @@ label { display: grid; gap: 6px; font-weight: 600; min-width: 220px; }
 input, select, button { font: inherit; min-height: 40px; }
 input, select { border: 1px solid #7a869a; border-radius: 4px; padding: 7px 10px; background: white; color: #172b4d; }
 button { background: #fff; color: #0052cc; border: 1px solid #0052cc; border-radius: 4px; padding: 6px 12px; cursor: pointer; font-weight: 600; }
-button:hover:not(:disabled) { background: #deebff; }
-button:disabled { opacity: .55; cursor: not-allowed; }
+button:hover:not(:disabled):not([aria-disabled="true"]) { background: #deebff; }
+button:disabled, button[aria-disabled="true"] { opacity: .55; cursor: not-allowed; }
 :focus-visible { outline: 3px solid #ffab00; outline-offset: 3px; }
 .skip { position: absolute; left: -10000px; top: 0; background: white; padding: 10px; }
 .skip:focus { left: 10px; z-index: 10; }
@@ -34,5 +34,14 @@ article { display: inline-block; width: calc(100% - 30px); vertical-align: top; 
 .transition-panel { margin: 12px 0; padding: 12px; border-left: 4px solid #0052cc; background: #f4f8ff; }
 .transition-panel ul { list-style: none; padding: 0; }
 .transition-panel li { margin: 8px 0; }
+.context-panel { margin: 12px 0; padding: 12px; border-left: 4px solid #36b37e; background: #f3fbf7; }
+.context-panel h3 { margin: 0 0 8px; }
+.related { margin: 10px 0; }
+.related h4 { margin: 0 0 4px; font-size: .95rem; }
+.related ul { margin: 0; padding-left: 20px; }
+.related li { margin: 4px 0; }
+.status { font-size: .85rem; background: #dfe1e6; border-radius: 10px; padding: 1px 8px; white-space: nowrap; }
+.status.done { background: #e3fcef; color: #006644; }
 .empty { color: #42526e; }
+#board-content:focus { outline: none; }
 @media (max-width: 650px) { main { padding: 14px; } label { width: 100%; } article { width: 100%; } }

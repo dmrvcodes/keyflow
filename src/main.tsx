@@ -1,31 +1,91 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { router, view } from '@forge/bridge';
-import { getBoardConfig, getBoardIssues, getBoards, getTransitions, rankIssue, transitionIssue } from './jira';
-import type { Board, BoardConfig, Issue, Transition } from './types';
+import { router } from '@forge/bridge';
+import {
+  getBoardConfig,
+  getBoards,
+  getIssueContext,
+  getIssueStatus,
+  getTransitions,
+  loadBoardIssues,
+  rankIssue,
+  transitionIssue,
+} from './jira';
+import {
+  buildColumns,
+  columnNeighbors,
+  contextSummary,
+  describeLoad,
+  parseContext,
+  verifyRank,
+  verifyTransition,
+} from './logic';
+import type { Board, BoardConfig, ContextItem, Issue, IssueContext, Transition } from './types';
 import './styles.css';
 
 function message(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error';
 }
 
+type Panel = { key: string; kind: 'actions' | 'context' };
+type ContextState = { key: string; status: 'loading' | 'ready' | 'error'; data?: IssueContext; error?: string };
+
+function RelatedList({ title, items, hidden, empty }: { title: string; items: ContextItem[]; hidden: number; empty: string }) {
+  return <section className="related">
+    <h4>{title} ({items.length + hidden})</h4>
+    {items.length === 0 ? <p className="empty">{empty}</p> : <ul>
+      {items.map((item) => <li key={item.key}>
+        <button type="button" className="issue-link" onClick={() => void router.open(`/browse/${item.key}`)} aria-label={`Open ${item.key} in Jira`}>{item.key}</button>
+        {' '}{item.summary} <span className={item.done ? 'status done' : 'status'}>{item.status}{item.done ? ' (done)' : ''}</span>
+      </li>)}
+    </ul>}
+    {hidden > 0 && <p className="empty">{hidden} more not shown. Open the issue in Jira to see all.</p>}
+  </section>;
+}
+
+function ContextPanel({ issueKey, state }: { issueKey: string; state: ContextState | undefined }) {
+  if (!state || state.key !== issueKey || state.status === 'loading') {
+    return <div className="context-panel"><p role="status">Loading context for {issueKey}…</p></div>;
+  }
+  if (state.status === 'error' || !state.data) {
+    return <div className="context-panel"><p role="alert">Could not load context for {issueKey}: {state.error ?? 'unknown error'}. This is a loading failure, not proof that there are no links.</p></div>;
+  }
+  const { data } = state;
+  return <div className="context-panel">
+    <h3>Context for {issueKey}</h3>
+    <section className="related">
+      <h4>Parent</h4>
+      {data.parent
+        ? <p>
+          <button type="button" className="issue-link" onClick={() => void router.open(`/browse/${data.parent!.key}`)} aria-label={`Open ${data.parent.key} in Jira`}>{data.parent.key}</button>
+          {' '}{data.parent.summary} <span className={data.parent.done ? 'status done' : 'status'}>{data.parent.status}</span>
+        </p>
+        : <p className="empty">No parent.</p>}
+    </section>
+    <RelatedList title="Blocked by" items={data.blockedBy} hidden={data.hiddenBlockedBy} empty="Not blocked by any visible issue." />
+    <RelatedList title="Blocks" items={data.blocks} hidden={data.hiddenBlocks} empty="Does not block any visible issue." />
+    <p className="empty">Links to issues you cannot view are not shown.{data.otherLinks > 0 ? ` ${data.otherLinks} other link${data.otherLinks === 1 ? '' : 's'} not shown.` : ''}</p>
+  </div>;
+}
+
 function App() {
-  const [projectKey, setProjectKey] = useState<string>();
   const [boards, setBoards] = useState<Board[]>([]);
   const [boardId, setBoardId] = useState<number>();
   const [config, setConfig] = useState<BoardConfig>();
   const [issues, setIssues] = useState<Issue[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [query, setQuery] = useState('');
-  const [activeIssue, setActiveIssue] = useState<string>();
+  const [panel, setPanel] = useState<Panel>();
   const [transitions, setTransitions] = useState<Transition[]>([]);
   const [transitionsLoading, setTransitionsLoading] = useState(false);
+  const [contextState, setContextState] = useState<ContextState>();
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string>();
   const [notice, setNotice] = useState('');
   const focusTarget = useRef<string | undefined>(undefined);
   const transitionRequest = useRef(0);
+  const contextRequest = useRef(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -33,10 +93,11 @@ function App() {
       try {
         const available = await getBoards('');
         if (cancelled) return;
-        setProjectKey('');
         setBoards(available);
         setBoardId(available[0]?.id);
-        if (available.length === 0) setNotice('No Jira Software boards are visible for this project.');
+        if (available.length === 0) {
+          setNotice('No Jira Software boards are visible to you. Keyflow reads only the boards your Jira account can see. Open a Jira Software project that has a board, or create one in Jira, then reload this page.');
+        }
       } catch (cause) {
         if (!cancelled) setError(message(cause));
       } finally {
@@ -49,16 +110,18 @@ function App() {
   useEffect(() => {
     if (!boardId) return;
     let cancelled = false;
+    const boardType = boards.find((board) => board.id === boardId)?.type;
     setLoading(true);
     setError(undefined);
-    setActiveIssue(undefined);
-    void Promise.all([getBoardConfig(boardId), getBoardIssues(boardId)])
+    setPanel(undefined);
+    void Promise.all([getBoardConfig(boardId), loadBoardIssues(boardId, boardType)])
       .then(([boardConfig, result]) => {
         if (cancelled) return;
+        const built = buildColumns(boardConfig.columnConfig.columns, result.issues);
         setConfig(boardConfig);
         setIssues(result.issues);
         setTruncated(result.truncated);
-        setNotice(`${result.issues.length} issues loaded.`);
+        setNotice(describeLoad(result.issues.length, result.issues.length - built.unmapped.length, built.unmapped.length, result.truncated, result.scope, result.fellBack));
       })
       .catch((cause: unknown) => { if (!cancelled) setError(message(cause)); })
       .finally(() => { if (!cancelled) setLoading(false); });
@@ -67,40 +130,33 @@ function App() {
 
   useEffect(() => {
     if (!loading && focusTarget.current) {
-      document.getElementById(`issue-${focusTarget.current}`)?.focus();
+      const target = document.getElementById(`issue-${focusTarget.current}`) ?? document.getElementById('board-content');
+      target?.focus();
       focusTarget.current = undefined;
     }
   }, [loading, issues]);
 
-  const visible = useMemo(() => {
+  const columnDefs = config?.columnConfig.columns ?? [];
+  const built = useMemo(() => buildColumns(columnDefs, issues), [columnDefs, issues]);
+
+  const matches = (issue: Issue): boolean => {
     const normalized = query.trim().toLocaleLowerCase();
-    if (!normalized) return issues;
-    return issues.filter((issue) =>
-      `${issue.key} ${issue.fields.summary}`.toLocaleLowerCase().includes(normalized),
-    );
-  }, [issues, query]);
+    return !normalized || `${issue.key} ${issue.fields.summary}`.toLocaleLowerCase().includes(normalized);
+  };
+  const unmappedShown = built.unmapped.filter(matches);
 
-  const columns = config?.columnConfig.columns ?? [];
-  const statusToColumn = useMemo(() => new Map(
-    columns.flatMap((column) => column.statuses.map((status) => [status.id, column.name] as const)),
-  ), [columns]);
-
-  async function refresh(target?: string): Promise<void> {
-    if (!boardId) return;
+  async function refresh(target?: string) {
+    if (!boardId) throw new Error('No board selected.');
     focusTarget.current = target;
-    const result = await getBoardIssues(boardId);
+    const boardType = boards.find((board) => board.id === boardId)?.type;
+    const result = await loadBoardIssues(boardId, boardType);
     setIssues(result.issues);
     setTruncated(result.truncated);
+    return result;
   }
 
-  async function openActions(issueKey: string): Promise<void> {
+  async function loadTransitions(issueKey: string): Promise<void> {
     const requestId = ++transitionRequest.current;
-    if (activeIssue === issueKey) {
-      setActiveIssue(undefined);
-      setTransitionsLoading(false);
-      return;
-    }
-    setActiveIssue(issueKey);
     setTransitions([]);
     setTransitionsLoading(true);
     setError(undefined);
@@ -114,41 +170,93 @@ function App() {
     }
   }
 
-  async function move(issue: Issue, transition: Transition): Promise<void> {
+  async function loadContext(issueKey: string): Promise<void> {
+    const requestId = ++contextRequest.current;
+    setContextState({ key: issueKey, status: 'loading' });
+    try {
+      const data = parseContext(await getIssueContext(issueKey));
+      if (contextRequest.current !== requestId) return;
+      setContextState({ key: issueKey, status: 'ready', data });
+      setNotice(contextSummary(issueKey, data));
+    } catch (cause) {
+      if (contextRequest.current !== requestId) return;
+      setContextState({ key: issueKey, status: 'error', error: message(cause) });
+      setNotice(`Could not load context for ${issueKey}.`);
+    }
+  }
+
+  function togglePanel(issueKey: string, kind: Panel['kind']): void {
+    if (busy) return;
+    if (panel?.key === issueKey && panel.kind === kind) {
+      setPanel(undefined);
+      return;
+    }
+    setPanel({ key: issueKey, kind });
+    if (kind === 'actions') void loadTransitions(issueKey);
+    else void loadContext(issueKey);
+  }
+
+  async function move(issue: Issue, transition: Transition, columnName: string): Promise<void> {
+    if (busy) return;
     setBusy(true);
     setError(undefined);
+    setNotice(`Moving ${issue.key}…`);
     try {
       await transitionIssue(issue.key, transition.id);
-      setNotice(`${issue.key} moved to ${statusToColumn.get(transition.to.id) ?? transition.to.name}.`);
-      setActiveIssue(undefined);
+      const fresh = await getIssueStatus(issue.key);
+      setPanel(undefined);
       await refresh(issue.key);
+      if (verifyTransition(fresh, transition.to.id) === 'moved') {
+        setNotice(`${issue.key} moved to ${columnName}. Jira confirms status ${fresh.fields.status.name}.`);
+      } else {
+        setNotice('');
+        setError(`Jira accepted the transition, but ${issue.key} is now in status ${fresh?.fields.status.name ?? 'unknown'}, not ${transition.to.name}. A workflow rule may have changed it.`);
+      }
     } catch (cause) {
+      setNotice('');
       setError(message(cause));
     } finally {
       setBusy(false);
     }
   }
 
-  async function reorder(issue: Issue, anchor: Issue, direction: 'before' | 'after'): Promise<void> {
+  async function reorder(issue: Issue, anchor: Issue, direction: 'before' | 'after', columnIndex: number, columnName: string): Promise<void> {
+    if (busy) return;
     setBusy(true);
     setError(undefined);
+    setNotice(`Moving ${issue.key} ${direction === 'before' ? 'up' : 'down'}…`);
     try {
-      await rankIssue(issue.key, anchor.key, direction, config?.ranking?.rankCustomFieldId);
-      setNotice(`${issue.key} ranked ${direction} ${anchor.key}.`);
-      await refresh(issue.key);
+      const outcome = await rankIssue(issue.key, anchor.key, direction, config?.ranking?.rankCustomFieldId);
+      if (!outcome.ok) throw new Error(outcome.message ?? 'Jira did not change the order.');
+      const result = await refresh(issue.key);
+      const column = buildColumns(columnDefs, result.issues).columns[columnIndex];
+      const verdict = verifyRank(column?.issues ?? [], issue.key, anchor.key, direction);
+      if (verdict === 'confirmed') {
+        const { position, total } = columnNeighbors(column.issues, issue.key);
+        setNotice(`${issue.key} is now ${position} of ${total} in ${columnName}. Jira confirms the new order.`);
+      } else {
+        setNotice('');
+        setError(verdict === 'missing'
+          ? `Jira accepted the change, but ${issue.key} is no longer in ${columnName}, so the new order cannot be confirmed.`
+          : `Jira accepted the change, but the board still shows ${issue.key} in its old place. This board may not be ordered by Rank.`);
+      }
     } catch (cause) {
+      setNotice('');
       setError(message(cause));
     } finally {
       setBusy(false);
     }
   }
+
+  const noColumns = !loading && boardId && config && columnDefs.length === 0;
+  const emptyBoard = !loading && boardId && config && columnDefs.length > 0 && issues.length === 0;
 
   return <main>
     <a className="skip" href="#board-content">Skip to board</a>
     <header>
       <div className="eyebrow">KEYFLOW · JIRA ACCESSIBILITY</div>
       <h1>Board you can use without dragging</h1>
-      <p>Browse issues, change status, and adjust rank with keyboard or single clicks.</p>
+      <p>Hear each issue with its parent and blockers, change its status, and move it up or down, with keyboard or single clicks.</p>
     </header>
 
     <div className="toolbar">
@@ -163,7 +271,14 @@ function App() {
       </label>
       <button type="button" disabled={!boardId || loading || busy} onClick={() => {
         setLoading(true);
-        void refresh().catch((cause: unknown) => setError(message(cause))).finally(() => setLoading(false));
+        setError(undefined);
+        void refresh()
+          .then((result) => {
+            const rebuilt = buildColumns(columnDefs, result.issues);
+            setNotice(`Board refreshed. ${describeLoad(result.issues.length, result.issues.length - rebuilt.unmapped.length, rebuilt.unmapped.length, result.truncated, result.scope, result.fellBack)}`);
+          })
+          .catch((cause: unknown) => setError(message(cause)))
+          .finally(() => setLoading(false));
       }}>Refresh</button>
     </div>
 
@@ -171,40 +286,45 @@ function App() {
     {error && <div className="error" role="alert">{error}</div>}
     {truncated && <p className="warning">Showing the first 500 issues. Use Jira filters for larger boards; rank controls at the loaded boundary may not represent the full board.</p>}
 
-    <div id="board-content">
-      {!loading && projectKey && columns.length === 0 && boardId && <p>This board has no configured columns.</p>}
-      {columns.map((column) => {
-        const allColumnIssues = issues.filter((issue) => statusToColumn.get(issue.fields.status.id) === column.name);
-        const displayed = visible.filter((issue) => statusToColumn.get(issue.fields.status.id) === column.name);
-        return <section className="column" aria-labelledby={`column-${columns.indexOf(column)}`} key={`${column.name}-${columns.indexOf(column)}`}>
-          <h2 id={`column-${columns.indexOf(column)}`}>{column.name} <span className="count">{displayed.length}</span></h2>
-          {displayed.length === 0 ? <p className="empty">No matching issues.</p> : <ol>
+    <div id="board-content" tabIndex={-1}>
+      {noColumns && <p>This board has no configured columns.</p>}
+      {emptyBoard && <p>This board has no issues. Add an issue in Jira and refresh.</p>}
+      {built.columns.map((column) => {
+        const displayed = column.issues.filter(matches);
+        return <section className="column" aria-labelledby={`column-${column.index}`} key={`${column.name}-${column.index}`}>
+          <h2 id={`column-${column.index}`}>{column.name} <span className="count">{displayed.length}</span></h2>
+          {displayed.length === 0 ? <p className="empty">{query ? 'No matching issues.' : 'No issues in this column.'}</p> : <ol>
             {displayed.map((issue) => {
-              const index = allColumnIssues.findIndex((item) => item.key === issue.key);
-              const before = allColumnIssues[index - 1];
-              const after = allColumnIssues[index + 1];
-              const available = transitions.filter((transition) => statusToColumn.has(transition.to.id) && transition.to.id !== issue.fields.status.id);
+              const { position, total, before, after } = columnNeighbors(column.issues, issue.key);
+              const available = transitions.filter((transition) => built.columnOfStatus.has(transition.to.id) && transition.to.id !== issue.fields.status.id);
+              const actionsOpen = panel?.key === issue.key && panel.kind === 'actions';
+              const contextOpen = panel?.key === issue.key && panel.kind === 'context';
               return <li key={issue.key}>
                 <article>
                   <div className="issue-heading">
                     <button id={`issue-${issue.key}`} className="issue-link" type="button" onClick={() => void router.open(`/browse/${issue.key}`)} aria-label={`Open ${issue.key} in Jira`}>{issue.key}</button>
                     <strong>{issue.fields.summary}</strong>
                   </div>
-                  <p className="meta">{issue.fields.issuetype?.name ?? 'Issue'} · {issue.fields.status.name} · {issue.fields.assignee?.displayName ?? 'Unassigned'}</p>
+                  <p className="meta">{issue.fields.issuetype?.name ?? 'Issue'} · {issue.fields.status.name} · {issue.fields.assignee?.displayName ?? 'Unassigned'} · {position} of {total} in {column.name}</p>
                   <div className="actions">
-                    <button type="button" disabled={busy || Boolean(query) || !before} onClick={() => before && void reorder(issue, before, 'before')} aria-label={`Move ${issue.key} up in ${column.name}`}>↑ Up</button>
-                    <button type="button" disabled={busy || Boolean(query) || !after} onClick={() => after && void reorder(issue, after, 'after')} aria-label={`Move ${issue.key} down in ${column.name}`}>↓ Down</button>
-                    <button type="button" disabled={busy} aria-expanded={activeIssue === issue.key} onClick={() => void openActions(issue.key)}>Change status</button>
+                    <button type="button" aria-expanded={contextOpen} aria-disabled={busy} onClick={() => togglePanel(issue.key, 'context')}>Issue context</button>
+                    <button type="button" aria-disabled={busy || Boolean(query) || !before} onClick={() => { if (!busy && !query && before) void reorder(issue, before, 'before', column.index, column.name); }} aria-label={`Move ${issue.key} up in ${column.name}`}>↑ Up</button>
+                    <button type="button" aria-disabled={busy || Boolean(query) || !after} onClick={() => { if (!busy && !query && after) void reorder(issue, after, 'after', column.index, column.name); }} aria-label={`Move ${issue.key} down in ${column.name}`}>↓ Down</button>
+                    <button type="button" aria-expanded={actionsOpen} aria-disabled={busy} onClick={() => togglePanel(issue.key, 'actions')}>Change status</button>
                   </div>
-                  {activeIssue === issue.key && <div className="transition-panel">
+                  {contextOpen && <ContextPanel issueKey={issue.key} state={contextState} />}
+                  {actionsOpen && <div className="transition-panel">
                     <h3>Available moves for {issue.key}</h3>
                     {transitionsLoading ? <p role="status">Checking available transitions…</p> : available.length === 0 ? <p>No board column transition is available from this issue.</p> : <ul>
-                      {available.map((transition) => <li key={transition.id}>
-                        <button type="button" disabled={busy || transition.hasScreen} onClick={() => void move(issue, transition)}>
-                          Move to {statusToColumn.get(transition.to.id)} ({transition.name})
-                        </button>
-                        {transition.hasScreen && <span> Requires fields in Jira issue view</span>}
-                      </li>)}
+                      {available.map((transition) => {
+                        const columnName = built.columns[built.columnOfStatus.get(transition.to.id) ?? 0]?.name ?? transition.to.name;
+                        return <li key={transition.id}>
+                          <button type="button" disabled={transition.hasScreen} aria-disabled={busy} onClick={() => void move(issue, transition, columnName)}>
+                            Move to {columnName} ({transition.name})
+                          </button>
+                          {transition.hasScreen && <span> Requires fields in Jira issue view</span>}
+                        </li>;
+                      })}
                     </ul>}
                   </div>}
                 </article>
@@ -213,6 +333,22 @@ function App() {
           </ol>}
         </section>;
       })}
+
+      {unmappedShown.length > 0 && <section className="column" aria-labelledby="unmapped-heading">
+        <h2 id="unmapped-heading">Not in a board column <span className="count">{unmappedShown.length}</span></h2>
+        <p className="empty">These issues are on the board, but their status is not mapped to any column, so Jira does not show them in a column either.</p>
+        <ol>
+          {unmappedShown.map((issue) => <li key={issue.key}>
+            <article>
+              <div className="issue-heading">
+                <button id={`issue-${issue.key}`} className="issue-link" type="button" onClick={() => void router.open(`/browse/${issue.key}`)} aria-label={`Open ${issue.key} in Jira`}>{issue.key}</button>
+                <strong>{issue.fields.summary}</strong>
+              </div>
+              <p className="meta">{issue.fields.issuetype?.name ?? 'Issue'} · {issue.fields.status.name} · {issue.fields.assignee?.displayName ?? 'Unassigned'}</p>
+            </article>
+          </li>)}
+        </ol>
+      </section>}
     </div>
   </main>;
 }
