@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { router } from '@forge/bridge';
 import {
+  findBoardIssueByKey,
   getBoardConfig,
   getBoards,
   getIssueContext,
@@ -16,6 +17,7 @@ import {
   columnNeighbors,
   contextSummary,
   describeLoad,
+  keyToLookUp,
   parseContext,
   verifyRank,
   verifyTransition,
@@ -28,6 +30,7 @@ function message(error: unknown): string {
 }
 
 type Panel = { key: string; kind: 'actions' | 'context' };
+type Lookup = { key: string; status: 'loading' | 'found' | 'missing' | 'error'; issue?: Issue; error?: string };
 type ContextState = { key: string; status: 'loading' | 'ready' | 'error'; data?: IssueContext; error?: string };
 
 function RelatedList({ title, items, hidden, empty }: { title: string; items: ContextItem[]; hidden: number; empty: string }) {
@@ -75,6 +78,7 @@ function App() {
   const [issues, setIssues] = useState<Issue[]>([]);
   const [truncated, setTruncated] = useState(false);
   const [query, setQuery] = useState('');
+  const [lookup, setLookup] = useState<Lookup>();
   const [panel, setPanel] = useState<Panel>();
   const [transitions, setTransitions] = useState<Transition[]>([]);
   const [transitionsLoading, setTransitionsLoading] = useState(false);
@@ -135,6 +139,33 @@ function App() {
       focusTarget.current = undefined;
     }
   }, [loading, issues]);
+
+  // The board list is capped at 500 issues. A whole issue key that is not in it is looked up on the board directly.
+  useEffect(() => {
+    const key = boardId && !loading ? keyToLookUp(query, issues) : undefined;
+    if (!key || !boardId) {
+      setLookup(undefined);
+      return;
+    }
+    let cancelled = false;
+    setLookup({ key, status: 'loading' });
+    const timer = setTimeout(() => {
+      void findBoardIssueByKey(boardId, key)
+        .then((issue) => {
+          if (cancelled) return;
+          setLookup(issue ? { key, status: 'found', issue } : { key, status: 'missing' });
+          setNotice(issue
+            ? `${key} is on this board but not in the loaded list. It is shown first.`
+            : `${key} was not found on this board. Check the key, or that you can view it.`);
+        })
+        .catch((cause: unknown) => {
+          if (cancelled) return;
+          setLookup({ key, status: 'error', error: message(cause) });
+          setNotice(`Could not look up ${key}.`);
+        });
+    }, 300);
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [query, boardId, issues, loading]);
 
   const columnDefs = config?.columnConfig.columns ?? [];
   const built = useMemo(() => buildColumns(columnDefs, issues), [columnDefs, issues]);
@@ -284,9 +315,29 @@ function App() {
 
     <div className="feedback" role="status" aria-live="polite">{loading ? 'Loading board…' : notice}</div>
     {error && <div className="error" role="alert">{error}</div>}
-    {truncated && <p className="warning">Showing the first 500 issues. Use Jira filters for larger boards; rank controls at the loaded boundary may not represent the full board.</p>}
+    {truncated && <p className="warning">Showing the first 500 issues. To reach an issue outside them, type its full key in Find an issue. Rank controls at the loaded boundary may not represent the full board.</p>}
 
     <div id="board-content" tabIndex={-1}>
+      {lookup?.status === 'error' && <p role="alert" className="error">Could not look up {lookup.key}: {lookup.error}</p>}
+      {lookup?.status === 'found' && lookup.issue && <section className="column" aria-labelledby="lookup-heading">
+        <h2 id="lookup-heading">Found by key <span className="count">1</span></h2>
+        <p className="empty">This issue is on the board, but it is not in the {issues.length} issues loaded above, so ranking is not available for it.</p>
+        <ol>
+          <li>
+            <article>
+              <div className="issue-heading">
+                <button id={`issue-${lookup.issue.key}`} className="issue-link" type="button" onClick={() => void router.open(`/browse/${lookup.issue!.key}`)} aria-label={`Open ${lookup.issue.key} in Jira`}>{lookup.issue.key}</button>
+                <strong>{lookup.issue.fields.summary}</strong>
+              </div>
+              <p className="meta">{lookup.issue.fields.issuetype?.name ?? 'Issue'} · {lookup.issue.fields.status.name} · {lookup.issue.fields.assignee?.displayName ?? 'Unassigned'}</p>
+              <div className="actions">
+                <button type="button" aria-expanded={panel?.key === lookup.issue.key && panel.kind === 'context'} aria-disabled={busy} onClick={() => togglePanel(lookup.issue!.key, 'context')}>Issue context</button>
+              </div>
+              {panel?.key === lookup.issue.key && panel.kind === 'context' && <ContextPanel issueKey={lookup.issue.key} state={contextState} />}
+            </article>
+          </li>
+        </ol>
+      </section>}
       {noColumns && <p>This board has no configured columns.</p>}
       {emptyBoard && <p>This board has no issues. Add an issue in Jira and refresh.</p>}
       {built.columns.map((column) => {

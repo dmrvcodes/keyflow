@@ -185,3 +185,16 @@ export function describeLoad(
   const extra = unmapped > 0 ? `, ${unmapped} not in any column (listed separately)` : '';
   return `${base}${extra}${truncated ? '. Showing the first 500 only' : ''}.`;
 }
+
+const ISSUE_KEY = /^[A-Za-z][A-Za-z0-9_]*-\d+$/;
+
+/**
+ * The issue key to ask Jira about, when the search text is a whole issue key that the loaded list does not contain.
+ * The board loads at most 500 issues, so older or finished issues can be missing; a key search reaches them directly.
+ */
+export function keyToLookUp(query: string, loaded: readonly { key: string }[]): string | undefined {
+  const text = query.trim();
+  if (!ISSUE_KEY.test(text)) return undefined;
+  const key = text.toUpperCase();
+  return loaded.some((issue) => issue.key.toUpperCase() === key) ? undefined : key;
+}

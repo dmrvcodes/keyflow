@@ -8,6 +8,7 @@ import {
   contextSummary,
   describeLoad,
   interpretRankResponse,
+  keyToLookUp,
   parseContext,
   verifyRank,
   verifyTransition,
@@ -214,5 +215,17 @@ describe('spoken summaries', () => {
     assert.equal(boardScope('kanban'), 'all');
     assert.equal(boardScope('simple'), 'all');
     assert.equal(boardScope(undefined), 'all');
+  });
+  test('keyToLookUp asks Jira only for a whole issue key that is not loaded', () => {
+    const loaded = [{ key: 'PLAT-1' }, { key: 'PLAT-2' }];
+    assert.equal(keyToLookUp('PLAT-14870', loaded), 'PLAT-14870');
+    assert.equal(keyToLookUp('  plat-14870 ', loaded), 'PLAT-14870');
+    assert.equal(keyToLookUp('PLAT-2', loaded), undefined);
+    assert.equal(keyToLookUp('plat-2', loaded), undefined);
+    assert.equal(keyToLookUp('notifications', loaded), undefined);
+    assert.equal(keyToLookUp('PLAT-', loaded), undefined);
+    assert.equal(keyToLookUp('PLAT-1 OR 1=1', loaded), undefined);
+    assert.equal(keyToLookUp('PLAT-1" OR key = "PLAT-2', loaded), undefined);
+    assert.equal(keyToLookUp('', loaded), undefined);
   });
 });

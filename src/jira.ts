@@ -62,6 +62,17 @@ export async function getBoardIssues(boardId: number, scope: BoardScope = 'all')
 }
 
 /**
+ * One issue of a board, found by its key. The board's own issue list is capped at 500, so an issue outside it
+ * (often a finished one) is reached with this call. Returns undefined when the issue is not on this board.
+ * The key is checked by the caller against a strict pattern before it reaches the query.
+ */
+export async function findBoardIssueByKey(boardId: number, key: string): Promise<Issue | undefined> {
+  const query = new URLSearchParams({ maxResults: '1', fields: 'summary,status,assignee,issuetype', jql: `key = "${key}"` });
+  const page = await json<{ issues: Issue[] }>(`/rest/software/1.0/board/${boardId}/issue?${query}`);
+  return page.issues[0];
+}
+
+/**
  * Issues to show for a board. A scrum board shows its active sprint. When that sprint has no issues (or there is no
  * active sprint), the board's own issues are shown instead, so the screen is never empty for a board that has work.
  * This uses only the board-issues scope, so no new permission is needed.
