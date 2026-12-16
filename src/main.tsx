@@ -29,6 +29,8 @@ function message(error: unknown): string {
   return error instanceof Error ? error.message : 'Unknown error';
 }
 
+const RANK_RECHECK_DELAYS_MS = [600, 1200, 2400];
+
 type Panel = { key: string; kind: 'actions' | 'context' };
 type Lookup = { key: string; status: 'loading' | 'found' | 'missing' | 'error'; issue?: Issue; error?: string };
 type ContextState = { key: string; status: 'loading' | 'ready' | 'error'; data?: IssueContext; error?: string };
@@ -259,9 +261,18 @@ function App() {
     try {
       const outcome = await rankIssue(issue.key, anchor.key, direction, config?.ranking?.rankCustomFieldId);
       if (!outcome.ok) throw new Error(outcome.message ?? 'Jira did not change the order.');
-      const result = await refresh(issue.key);
-      const column = buildColumns(columnDefs, result.issues).columns[columnIndex];
-      const verdict = verifyRank(column?.issues ?? [], issue.key, anchor.key, direction);
+      let result = await refresh(issue.key);
+      let column = buildColumns(columnDefs, result.issues).columns[columnIndex];
+      let verdict = verifyRank(column?.issues ?? [], issue.key, anchor.key, direction);
+      // Jira can serve the old order for a moment after a rank change, so look again before calling it a failure.
+      for (const delay of RANK_RECHECK_DELAYS_MS) {
+        if (verdict !== 'not-reflected') break;
+        setNotice(`Jira accepted the move of ${issue.key}. Waiting for the board to show the new order…`);
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        result = await refresh(issue.key);
+        column = buildColumns(columnDefs, result.issues).columns[columnIndex];
+        verdict = verifyRank(column?.issues ?? [], issue.key, anchor.key, direction);
+      }
       if (verdict === 'confirmed') {
         const { position, total } = columnNeighbors(column.issues, issue.key);
         setNotice(`${issue.key} is now ${position} of ${total} in ${columnName}. Jira confirms the new order.`);
@@ -269,7 +280,7 @@ function App() {
         setNotice('');
         setError(verdict === 'missing'
           ? `Jira accepted the change, but ${issue.key} is no longer in ${columnName}, so the new order cannot be confirmed.`
-          : `Jira accepted the change, but the board still shows ${issue.key} in its old place. This board may not be ordered by Rank.`);
+          : `Jira accepted the change, but after several checks the board still shows ${issue.key} in its old place. Press Refresh and look again; this board may not be ordered by Rank.`);
       }
     } catch (cause) {
       setNotice('');
